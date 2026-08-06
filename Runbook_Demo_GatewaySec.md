@@ -6,7 +6,7 @@
 **Chú thích placeholder (thay bằng giá trị thật của mày trước khi chạy):**
 - `<VIP>` = `192.168.0.210`
 - `<MAY1_ENS33_IP>` = IP LAN thật của may1 trên ens33 (DHCP, hay đổi — check bằng lệnh §0)
-- `<ATTACKER_IP>` = IP máy Kali của Bảo/Trâm
+- `<ATTACKER_IP>` = IP máy Kali của Bảo/Trâm 192.168.0.167
 - `<GWDIR>` = thư mục chứa docker-compose của WAF/stack trên may1 (xác nhận, vd `~/gatewaysec` hoặc `/opt/gatewaysec`)
 - `<JUICE_PORT>` = port Juice Shop sau gateway (mặc định upstream Juice Shop là 3000; sau nginx map port nào thì điền port đó)
 - `<THONG_ZT_IP>` = `192.168.140.88` (node XAI của Thông)
@@ -30,7 +30,7 @@ Bốn lớp còn sống:
 ```
 suricata -V
 sudo systemctl is-active suricata
-cd <GWDIR> && docker compose ps
+cd /home/sang/waf/ && docker compose ps
 sudo iptables -L INPUT -n --line-numbers | grep -i nfqueue
 ```
 Máy attacker KHÔNG bị block sẵn (nếu có thì gỡ):
@@ -56,7 +56,7 @@ ps aux | grep -E 'rolling-ai|cicflowmeter|integratord' | grep -v grep
 ### 0.3. Trên máy Thông (XAI / Qwen) — HAY QUÊN START
 Ollama phục vụ + model có mặt:
 ```
-curl -s http://<THONG_ZT_IP>:11434/api/tags
+curl -s http://192.168.140.88:11434/api/tags
 ```
 Kỳ vọng thấy `qwen2.5:3b` trong danh sách. Không thấy Ollama chạy thì bảo Thông mở Ollama + `ollama run qwen2.5:3b` 1 lần cho nạp model.
 
