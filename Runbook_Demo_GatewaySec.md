@@ -179,7 +179,7 @@ sudo systemctl status suricata --no-pager
 
 **Bước 4:** Hiển thị L3 - ModSecurity WAF Docker Container & Vhosts Config:
 ```bash
-cd /home/sang/waf && docker compose ps && sudo docker exec gatewaysec-waf nginx -t
+cd /home/sang/waf && sudo docker compose ps && sudo docker exec gatewaysec-waf nginx -t
 ```
 
 **Bước 5:** Demo chặn SQLi trực tiếp qua WAF (Trả về 403 Forbidden):
