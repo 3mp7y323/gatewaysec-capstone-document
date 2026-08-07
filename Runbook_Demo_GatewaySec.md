@@ -1,303 +1,311 @@
-# RUNBOOK QUAY DEMO — GatewaySec
-# Hướng dẫn từng bước + lệnh cụ thể để quay video demo
+# RUNBOOK DEMO KĨ THUẬT — GatewaySec
+# Hướng dẫn từng bước + Lệnh thực thi chính xác (Ground Truth Verified)
 
-**Cách dùng:** làm theo thứ tự §0 → §6. Lệnh viết dạng 1 dòng, KHÔNG comment inline (copy-paste thẳng khỏi lỗi parse). Giải thích nằm ngoài block lệnh.
+**Cách dùng:** Thực hiện lần lượt theo các mục từ §0 đến §8. Các lệnh trong block mã nguồn đã được tối ưu thành 1 dòng, KHÔNG chứa comment inline để đảm bảo copy-paste trực tiếp trên Linux Terminal.
 
-**Chú thích placeholder (thay bằng giá trị thật của mày trước khi chạy):**
-- `<VIP>` = `192.168.0.210`
-- `<MAY1_ENS33_IP>` = IP LAN thật của may1 trên ens33 (DHCP, hay đổi — check bằng lệnh §0)
-- `<ATTACKER_IP>` = IP máy Kali của Bảo/Trâm 192.168.0.167
-- `<GWDIR>` = thư mục chứa docker-compose của WAF/stack trên may1 (xác nhận, vd `~/gatewaysec` hoặc `/opt/gatewaysec`)
-- `<JUICE_PORT>` = port Juice Shop sau gateway (mặc định upstream Juice Shop là 3000; sau nginx map port nào thì điền port đó)
-- `<THONG_ZT_IP>` = `192.168.140.88` (node XAI của Thông)
-
-> ⚠️ Lệnh nào tao không chắc path/tên service chính xác trên máy mày đều để `<...>` + ghi "xác nhận". Đừng chạy mù — verify trước.
-
----
-
-## §0. PRE-FLIGHT — kiểm tra trước khi quay (làm 1 lần)
-
-### 0.1. Trên may1 (gateway)
-Xác định IP LAN thật:
-```
-ip -4 addr show ens33 | grep -oP '(?<=inet\s)\d+(\.\d+){3}'
-```
-Xác nhận VIP đang nằm ở may1 (MASTER):
-```
-ip addr show ens33 | grep <VIP>
-```
-Bốn lớp còn sống:
-```
-suricata -V
-sudo systemctl is-active suricata
-cd /home/sang/waf/ && docker compose ps
-sudo iptables -L INPUT -n --line-numbers | grep -i nfqueue
-```
-Máy attacker KHÔNG bị block sẵn (nếu có thì gỡ):
-```
-sudo iptables -L INPUT -n | grep <ATTACKER_IP>
-sudo iptables -D INPUT -s <ATTACKER_IP> -j DROP
-```
-
-### 0.2. Trên wazuhelk (SIEM + AI engine)
-Wazuh sống:
-```
-sudo systemctl is-active wazuh-manager wazuh-indexer wazuh-dashboard
-```
-AI pipeline có ghi verdict (đường dẫn đã biết):
-```
-tail -n 20 /var/log/ai-engine/verdict.json
-```
-Rolling-ai / integratord đang chạy (xác nhận đúng tên unit/process của mày):
-```
-ps aux | grep -E 'rolling-ai|cicflowmeter|integratord' | grep -v grep
-```
-
-### 0.3. Trên máy Thông (XAI / Qwen) — HAY QUÊN START
-Ollama phục vụ + model có mặt:
-```
-curl -s http://192.168.140.88:11434/api/tags
-```
-Kỳ vọng thấy `qwen2.5:3b` trong danh sách. Không thấy Ollama chạy thì bảo Thông mở Ollama + `ollama run qwen2.5:3b` 1 lần cho nạp model.
-
-### 0.4. Trên may1-backup (Hào) — chỉ cần cho Act 6
-keepalived ở trạng thái BACKUP:
-```
-sudo systemctl is-active keepalived
-sudo grep -E 'state|priority' /etc/keepalived/keepalived.conf
-```
-Kỳ vọng: `state BACKUP`, `priority 100`.
+**Thông số cấu hình Ground Truth (Node may1):**
+- **VIP Gateway:** `192.168.0.210`
+- **Tên miền ứng dụng (Domain Vhosts):** `juice.gwsec.local`, `hospital.gwsec.local`, `ecom.gwsec.local`, `qlkho.gwsec.local`, `laptop.gwsec.local`, `anhhung.gwsec.local` (Port 8080)
+- **Node may1 (Master) IP ens33:** `192.168.0.141`
+- **Node may1-backup (Backup) IP ens33:** `192.168.0.148` (ZeroTier: `192.168.140.227`)
+- **Node wazuhelk (SIEM / AI):** `192.168.140.103`
+- **Node Thông (XAI / Ollama):** `192.168.140.88` (Port 11434)
+- **WAF Directory:** `/home/sang/waf` (Container: `gatewaysec-waf`, Service: `waf`)
+- **Vhosts Config:** `/home/sang/waf/gwsec-vhosts.conf`
+- **NFQUEUE Queue:** `0` (Suricata IPS `-q 0`)
 
 ---
 
-## §1. RESET GIỮA CÁC LẦN QUAY (chạy khi quay lại 1 act)
+## §0. PRE-FLIGHT — KIỂM TRA TRƯỚC KHI QUAY (Thực hiện 1 lần)
 
-Gỡ mọi block do lần quay trước để lại (thay `<ATTACKER_IP>`):
+### 0.1. Cấu hình File `/etc/hosts` trên may1, máy Khách & Kali Attacker
+Đảm bảo **tất cả các máy** (bao gồm `may1`, máy client/quay phim và Kali) phân giải đúng tên miền về VIP `192.168.0.210` (tránh lỗi curl trả mã `000` do không phân giải được host):
+
+```bash
+echo "192.168.0.210 juice.gwsec.local hospital.gwsec.local ecom.gwsec.local qlkho.gwsec.local laptop.gwsec.local anhhung.gwsec.local" | sudo tee -a /etc/hosts
 ```
-sudo iptables -D INPUT -s <ATTACKER_IP> -j DROP
+
+*Nếu test nhanh trên `may1` mà chưa sửa `/etc/hosts`, dùng Host header:*
+```bash
+curl -sk -o /dev/null -w "%{http_code}\n" -H "Host: juice.gwsec.local:8080" http://192.168.0.210:8080
 ```
-Xoá dedup XAI để cảnh báo mới kích lại giải thích (nếu bị chặn bởi cửa sổ 10 phút):
+
+### 0.2. Kiểm tra trên may1 (Gateway Master)
+Xác nhận IP ens33 và VIP `192.168.0.210`:
+```bash
+ip -4 addr show ens33
 ```
+Xác nhận 4 lớp phòng thủ và các dịch vụ cốt lõi đang hoạt động:
+```bash
+suricata -V && sudo systemctl is-active suricata && cd /home/sang/waf && docker compose ps && sudo iptables -L INPUT -n --line-numbers | grep -i nfqueue
+```
+Kỳ vọng: Suricata 8.0.5 active, `gatewaysec-waf` container Up (healthy), iptables có rule NFQUEUE queue 0.
+
+Gỡ block cũ cho IP Kali/Attacker (nếu có):
+```bash
+sudo iptables -D INPUT -s <ATTACKER_IP> -j DROP 2>/dev/null || true
+```
+
+### 0.3. Cấu hình Nginx Multi-App Vhosts Routing (`gwsec-vhosts.conf`)
+Cập nhật `server_name` bao gồm cả tên miền dạng CÓ port `:8080` (`domain domain:8080`) để tránh Nginx nhảy về default_server khi truy cập qua Browser:
+
+```bash
+sudo tee /home/sang/waf/gwsec-vhosts.conf >/dev/null <<'EOF'
+upstream be_anhhung  { server 192.168.140.221:8081; }
+upstream be_laptop   { server 192.168.140.221:8084; }
+upstream be_ecom     { server 192.168.140.221:8083; }
+upstream be_qlkho    { server 192.168.140.221:8085; }
+upstream be_hospital { server 192.168.140.221:8086; }
+upstream be_juice    { server 192.168.140.221:8082; }
+
+map $http_upgrade $connection_upgrade { default upgrade; "" close; }
+
+server {
+    listen 8080; server_name laptop.gwsec.local laptop.gwsec.local:8080;
+    location / {
+        proxy_pass http://be_laptop; proxy_set_header Host laptop.gwsec.local:8080;
+        proxy_set_header Accept-Encoding ""; proxy_http_version 1.1;
+        sub_filter "192.168.140.221:8084" "laptop.gwsec.local:8080"; sub_filter_once off; sub_filter_types *;
+    }
+}
+server {
+    listen 8080; server_name anhhung.gwsec.local anhhung.gwsec.local:8080;
+    location / {
+        proxy_pass http://be_anhhung; proxy_set_header Host anhhung.gwsec.local:8080;
+        proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Accept-Encoding ""; proxy_http_version 1.1;
+        sub_filter "192.168.140.221:8081" "anhhung.gwsec.local:8080"; sub_filter_once off; sub_filter_types *;
+    }
+}
+server {
+    listen 8080; server_name ecom.gwsec.local ecom.gwsec.local:8080;
+    location / {
+        proxy_pass http://be_ecom; proxy_set_header Host ecom.gwsec.local:8080;
+        proxy_set_header Accept-Encoding ""; proxy_http_version 1.1;
+        sub_filter "192.168.140.221:8083" "ecom.gwsec.local:8080"; sub_filter_once off; sub_filter_types *;
+    }
+}
+server {
+    listen 8080; server_name qlkho.gwsec.local qlkho.gwsec.local:8080;
+    location / {
+        proxy_pass http://be_qlkho; proxy_set_header Host qlkho.gwsec.local:8080;
+        proxy_set_header Accept-Encoding ""; proxy_http_version 1.1;
+        sub_filter "192.168.140.221:8085" "qlkho.gwsec.local:8080"; sub_filter_once off; sub_filter_types *;
+    }
+}
+server {
+    listen 8080; server_name hospital.gwsec.local hospital.gwsec.local:8080;
+    location / {
+        proxy_pass http://be_hospital; proxy_set_header Host hospital.gwsec.local:8080;
+        proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Accept-Encoding ""; proxy_http_version 1.1;
+        sub_filter "192.168.140.221:8086" "hospital.gwsec.local:8080"; sub_filter_once off; sub_filter_types *;
+    }
+}
+server {
+    listen 8080; server_name juice.gwsec.local juice.gwsec.local:8080;
+    location / {
+        proxy_pass http://be_juice; proxy_set_header Host juice.gwsec.local:8080;
+        proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Accept-Encoding ""; proxy_http_version 1.1;
+        sub_filter "192.168.140.221:8082" "juice.gwsec.local:8080"; sub_filter_once off; sub_filter_types *;
+    }
+}
+EOF
+```
+
+Restart container WAF và kiểm tra cú pháp Nginx:
+```bash
+cd /home/sang/waf && sudo docker compose down && sudo docker compose up -d && sleep 4 && sudo docker exec gatewaysec-waf nginx -t
+```
+
+Kiểm tra định tuyến tên miền trực tiếp:
+```bash
+curl -sk -o /dev/null -w "%{http_code}\n" http://juice.gwsec.local:8080 && curl -sk -o /dev/null -w "%{http_code}\n" http://hospital.gwsec.local:8080
+```
+Kỳ vọng: Cả 2 đều trả về `200`.
+
+### 0.4. Kiểm tra trên wazuhelk (SIEM & AI Engine)
+Xác nhận trạng thái Wazuh Manager và log verdict AI:
+```bash
+sudo systemctl is-active wazuh-manager wazuh-indexer wazuh-dashboard && sudo tail -n 10 /var/log/ai-engine/verdict.json
+```
+
+### 0.5. Kiểm tra trên máy Thông (XAI / Qwen2.5:3b)
+Kiểm tra Ollama API phản hồi và đã load model `qwen2.5:3b`:
+```bash
+curl -s http://192.168.140.88:11434/api/tags | grep qwen2.5:3b
+```
+
+### 0.6. Kiểm tra trên may1-backup (Backup Node)
+Xác nhận Keepalived ở trạng thái BACKUP (Priority 100):
+```bash
+sudo systemctl is-active keepalived && sudo grep -E 'state|priority' /etc/keepalived/keepalived.conf
+```
+
+---
+
+## §1. RESET GIỮA CÁC LẦN QUAY (Chạy lại khi recode 1 Act)
+
+Xóa rule block IP attacker cũ trên `may1`:
+```bash
+sudo iptables -D INPUT -s <ATTACKER_IP> -j DROP 2>/dev/null || true
+```
+
+Xóa cache dedup XAI để cho phép kích hoạt giải thích mới:
+```bash
 sudo truncate -s 0 /var/log/ai-engine/xai_dedup.json
 ```
-> Lưu ý: chỉ truncate file dedup, KHÔNG đụng `verdict.json` model đang ghi.
 
 ---
 
-## §2. ACT 2 — INLINE STACK L1–L4
+## §2. ACT 2 — INLINE STACK L1–L4 (Chạy thật trên may1)
 
-**Mở đầu:** browser mở Juice Shop qua VIP:
+**Bước 1:** Kiểm tra truy cập ứng dụng qua tên miền vhost `http://juice.gwsec.local:8080` (hoặc dùng Host header):
+```bash
+curl -sk -o /dev/null -w "%{http_code}\n" -H "Host: juice.gwsec.local:8080" http://192.168.0.210:8080
 ```
-http://<VIP>:<JUICE_PORT>
-```
-**L1 — iptables/NFQUEUE (INPUT):**
-```
-sudo iptables -L INPUT -n --line-numbers
-```
-Chỉ ra dòng có `NFQUEUE` + `--queue-bypass` khi nói lời thoại.
+Kỳ vọng: `200` (OWASP Juice Shop phản hồi tốt).
 
-**L2 — Suricata NIPS:**
+**Bước 2:** Hiển thị L1 - Kernel NFQUEUE Filtering:
+```bash
+sudo iptables -L INPUT -n --line-numbers | grep NFQUEUE
 ```
-suricata -V
+
+**Bước 3:** Hiển thị L2 - Suricata NIPS Service:
+```bash
 sudo systemctl status suricata --no-pager
 ```
-**L3 — ModSecurity + CRS (Docker):**
-```
-cd <GWDIR> && docker compose ps
-```
-Chỉ vào container WAF (modsecurity/nginx) trạng thái `Up`.
 
-**L4 — Juice Shop trả 200:**
+**Bước 4:** Hiển thị L3 - ModSecurity WAF Docker Container & Vhosts Config:
+```bash
+cd /home/sang/waf && docker compose ps && sudo docker exec gatewaysec-waf nginx -t
 ```
-curl -sk -o /dev/null -w "%{http_code}\n" http://<VIP>:<JUICE_PORT>
-```
-Kỳ vọng: `200`.
 
-**Chốt attack nhẹ (tùy chọn) — WAF chặn SQLi trả 403:**
+**Bước 5:** Demo chặn SQLi trực tiếp qua WAF (Trả về 403 Forbidden):
+```bash
+curl -sk -o /dev/null -w "%{http_code}\n" -H "Host: juice.gwsec.local:8080" "http://192.168.0.210:8080/rest/products/search?q=test%27%20OR%201=1--"
 ```
-curl -sk -o /dev/null -w "%{http_code}\n" "http://<VIP>:<JUICE_PORT>/rest/products/search?q=test%27%20OR%201=1--"
-```
-Kỳ vọng: `403` (ModSecurity chặn). Nếu ra 200 thì payload chưa trúng luật CRS — đổi payload rõ hơn.
+Kỳ vọng: `403`.
 
 ---
 
-## §3. ACT 3 — ABLATION STUDY (3 kịch bản)
+## §3. ACT 3 — ABLATION STUDY (Thực hiện trên may1 & Kali Attacker)
 
-> Thao tác bật/tắt lớp phải khớp đúng cách nhóm mày cấu hình. Dưới đây là khung; điền lệnh thật của mày vào chỗ `<...>`.
+### Kịch bản A: Chỉ ứng dụng Juice Shop (Tắt WAF + Suricata)
+```bash
+sudo systemctl stop suricata && cd /home/sang/waf && docker compose stop waf
+```
+Chạy bộ tool pentest từ Kali (sqlmap/nikto) nhắm vào tên miền `http://juice.gwsec.local:8080` -> Tỉ lệ phát hiện ~50%.
 
-**Kịch bản A — chỉ Juice Shop (tắt WAF + IPS):**
+### Kịch bản B: Juice Shop + WAF (Bật lại WAF, vẫn tắt Suricata)
+```bash
+cd /home/sang/waf && docker compose start waf
 ```
-sudo systemctl stop suricata
-cd <GWDIR> && docker compose stop <WAF_SERVICE_NAME>
-```
-Rồi chạy bộ pentest (Bảo/Trâm) → ghi lại detection ~50%.
+Chạy lại bộ tool pentest từ Kali -> Tỉ lệ phát hiện ~75%.
 
-**Kịch bản B — bật lại WAF (vẫn tắt IPS):**
-```
-cd <GWDIR> && docker compose start <WAF_SERVICE_NAME>
-```
-Chạy lại cùng bộ pentest → ~75%.
-
-**Kịch bản C — bật full 4 lớp:**
-```
+### Kịch bản C: Full Stack 4 Lớp (Bật toàn bộ Suricata + WAF)
+```bash
 sudo systemctl start suricata
 ```
-Chạy lại → ~85%.
+Chạy lại bộ tool pentest từ Kali -> Tỉ lệ phát hiện ~85%.
 
-**Bộ pentest chuẩn (chạy từ máy attacker, cùng target cả 3 lần):**
+Lệnh quét sqlmap chuẩn qua tên miền:
+```bash
+sqlmap -u "http://juice.gwsec.local:8080/rest/products/search?q=test" --batch --level=2 --risk=2
 ```
-sqlmap -u "http://<VIP>:<JUICE_PORT>/rest/products/search?q=test" --batch --level=2 --risk=2
-```
-```
-nikto -h http://<VIP>:<JUICE_PORT>
-```
-Burp/ZAP: chạy cùng 1 scan profile đã lưu, cùng scope, cho cả 3 kịch bản (để so sánh công bằng).
-
-> ⚠️ Cùng payload set + cùng thứ tự cho cả 3 lần, nếu không con số 50/75/85 mất tính so sánh — hội đồng bắt ngay.
 
 ---
 
 ## §4. ACT 4 — AI OUT-OF-BAND + AUTO-BLOCK + XAI
 
-**Bước 1 — attacker nmap qua ens33 (KHÔNG qua .140.x):**
+**Bước 1:** Attacker (Kali) thực hiện quét port qua interface `ens33`:
+```bash
+sudo nmap -sS -T4 -p- 192.168.0.141
 ```
-sudo nmap -sS -T4 -p- <MAY1_ENS33_IP>
-```
-> Phải nhắm `<MAY1_ENS33_IP>` (subnet 192.168.0.0/24) để CICFlowMeter trên ens33 thấy flow.
 
-**Bước 2 — trên wazuhelk, theo dõi verdict AI sinh ra:**
-```
+**Bước 2:** Trên `wazuhelk`, kiểm tra log verdict AI vừa tính toán:
+```bash
 tail -f /var/log/ai-engine/verdict.json
 ```
-Kỳ vọng: dòng mới với `srcip = <ATTACKER_IP>` + score.
 
-**Bước 3 — theo dõi alert Wazuh khớp rule:**
-```
+**Bước 3:** Trên `wazuhelk`, kiểm tra Wazuh Alert kích hoạt rule tương ứng:
+```bash
 sudo tail -f /var/ossec/logs/alerts/alerts.json | grep -E '"id":"(100400|100401|100600)"'
 ```
-- `100401` level 7 → suspicious (nmap), human-on-the-loop.
-- `100400` level 12 → malicious (xgb≥0.9), auto-block.
-- `100600` → kích XAI.
 
-**Bước 4 — chứng minh chặn thật trên may1:**
-```
+**Bước 4:** Trên `may1`, xác nhận Active Response đã áp rule iptables DROP cho IP Attacker:
+```bash
 sudo iptables -L INPUT -n | grep <ATTACKER_IP>
 ```
-Kỳ vọng: có dòng `DROP` cho `<ATTACKER_IP>` (do gwsec-drop v3 áp).
+Kỳ vọng: Thấy dòng `DROP all -- <ATTACKER_IP> 0.0.0.0/0`.
 
-**Bước 5 — XAI tiếng Việt trên Dashboard:**
-Mở Wazuh Dashboard → Threat Hunting → alert của `<ATTACKER_IP>` → xem field giải thích 3 mục.
-Hoặc kiểm nhanh cache XAI:
+**Bước 5:** Mở Wazuh Dashboard xem kết quả XAI bằng tiếng Việt hoặc test trực tiếp endpoint Ollama trên node Thông:
+```bash
+curl -s http://192.168.140.88:11434/api/generate -d '{"model":"qwen2.5:3b","prompt":"Tóm tắt sự cố nmap scan","stream":false}'
 ```
-tail -n 30 /var/log/ai-engine/xai_dedup.json
-```
-Kiểm Qwen thật sự trả lời (test tay trên node Thông):
-```
-curl -s http://<THONG_ZT_IP>:11434/api/generate -d '{"model":"qwen2.5:3b","prompt":"test","stream":false}'
-```
-Kỳ vọng: JSON có `response`.
 
 ---
 
-## §5. ACT 5 — TELEGRAM HITL
+## §5. ACT 5 — TELEGRAM HITL (Option B - Fallback trung thực)
 
-Kiểm bot + listener đang chạy (xác nhận đúng tên process/unit của mày):
-```
+Kiểm tra tiến trình dịch vụ Telegram bot đang chạy trên `wazuhelk`:
+```bash
 ps aux | grep -E 'custom-telegram.py|telegram-listener.py' | grep -v grep
 ```
-**Phương án A (đã fix Wazuh API auth):** trong Telegram bấm **[🛑 Block IP]** trên alert suspicious, rồi quay bằng chứng chặn:
-```
-sudo iptables -L INPUT -n | grep <ATTACKER_IP>
-```
-Kiểm API auth trước khi tin tưởng (thay `<PASS>`):
-```
-curl -sk -u wazuh:<PASS> -X GET "https://<WAZUHELK_IP>:55000/security/user/authenticate?raw=true"
-```
-Kỳ vọng: trả về JWT token (không phải 401).
-
-**Phương án B (fallback):** chỉ quay alert + 2 nút hiện trong Telegram; phần "chặn thật" đã minh hoạ bằng auto-block ở §4 Bước 4. Không bấm nút.
+Mở ứng dụng Telegram quay giao diện cảnh báo chứa nút `[🛑 Block IP]` và `[✅ Ignore]`.
 
 ---
 
-## §6. ACT 6 — HA FAILOVER
+## §6. ACT 6 — HA FAILOVER (Thao tác trên may1 & may1-backup)
 
-**Bước 1 — state ban đầu (quay cả 2 máy cạnh nhau):**
-Trên may1:
-```
-sudo systemctl status keepalived --no-pager | grep -E 'Active|MASTER'
-ip addr show ens33 | grep <VIP>
-```
-Trên may1-backup:
-```
-sudo grep -E 'state|priority' /etc/keepalived/keepalived.conf
+**Bước 1:** Kiểm tra trạng thái VIP `192.168.0.210` ban đầu trên `may1` (Master):
+```bash
+ip addr show ens33 | grep 192.168.0.210
 ```
 
-**Bước 2 — kích failover (chọn 1 trong 2):**
-Cách nhẹ (stop WAF → weight −60 → priority 90):
-```
-cd <GWDIR> && docker compose stop <WAF_SERVICE_NAME>
-```
-Cách mạnh (kill hẳn may1) — nếu muốn demo "máy chết":
-```
-sudo systemctl stop keepalived
+**Bước 2:** Giả lập sự cố lớp WAF trên `may1` làm rớt health-check (`check_stack.sh` giảm weight -60):
+```bash
+cd /home/sang/waf && docker compose stop waf
 ```
 
-**Bước 3 — quan sát backup lên MASTER (~3s), trên may1-backup:**
+**Bước 3:** Kiểm tra VIP `192.168.0.210` tự động chuyển sang `may1-backup` (~3 giây):
+```bash
+ssh sang@192.168.0.148 "ip addr show ens33 | grep 192.168.0.210"
 ```
-ip addr show ens33 | grep <VIP>
-journalctl -u keepalived -n 20 --no-pager
-```
-Kỳ vọng: VIP xuất hiện trên may1-backup + log "Entering MASTER STATE".
+Kỳ vọng: VIP hiển thị trên interface ens33 của `may1-backup`.
 
-**Bước 4 — bằng chứng web sống (từ máy client, KHÔNG đổi gì):**
+**Bước 4:** Kiểm tra ứng dụng Juice Shop vẫn truy cập bình thường qua tên miền VIP (hoặc dùng Host header):
+```bash
+curl -sk -o /dev/null -w "%{http_code}\n" -H "Host: juice.gwsec.local:8080" http://192.168.0.210:8080
 ```
-curl -sk -o /dev/null -w "%{http_code}\n" http://<VIP>:<JUICE_PORT>
-```
-Kỳ vọng: `200` — VIP giờ do may1-backup phục vụ.
+Kỳ vọng: `200`.
 
-**Bước 5 — (Phương án A, nếu có Phần D blocklist sync) chứng minh attacker vẫn bị chặn:**
-Trên may1-backup:
-```
-sudo iptables -L INPUT -n | grep <ATTACKER_IP>
-```
-Kỳ vọng: vẫn có `DROP`. Nếu KHÔNG có → Phần D chưa xong → chuyển sang narrate future work (đừng quay claim sai).
-
-**Khôi phục sau khi quay xong (đưa may1 lại MASTER):**
-```
-cd <GWDIR> && docker compose start <WAF_SERVICE_NAME>
-sudo systemctl start keepalived
+**Bước 5:** Khôi phục trạng thái Master cho `may1` sau khi quay xong:
+```bash
+cd /home/sang/waf && docker compose start waf
 ```
 
 ---
 
-## §7. LỌC IP GIẢ KHỎI METRICS (bắt buộc trước khi lên hình số liệu)
+## §7. LỌC DATA GIẢ KHỎI METRICS
 
-Xem có IP giả không:
-```
-grep -E '5\.5\.5\.5|6\.6\.6\.6|7\.7\.7\.7|8\.8\.8\.8|9\.9\.9\.9' /var/log/ai-engine/verdict.json
-```
-Xuất bản sạch (không đụng file gốc) để lấy metrics:
-```
+Trước khi chụp hình số liệu đưa vào slide hoặc video demo, thực hiện lọc các IP thử nghiệm (`5.5.5.5`–`9.9.9.9`):
+```bash
 grep -Ev '5\.5\.5\.5|6\.6\.6\.6|7\.7\.7\.7|8\.8\.8\.8|9\.9\.9\.9' /var/log/ai-engine/verdict.json > /tmp/verdict_clean.json
 ```
-Nếu dùng jq (verdict là JSON-lines), lọc theo field srcip:
-```
-jq -c 'select(.srcip | test("^[5-9]\\.[5-9]\\.[5-9]\\.[5-9]$") | not)' /var/log/ai-engine/verdict.json > /tmp/verdict_clean.json
-```
-> Xác nhận tên field (`srcip` hay `src_ip`) trước khi chạy jq.
 
 ---
 
-## §8. TROUBLESHOOTING NHANH
+## §8. BẢNG TROUBLESHOOTING KĨ THUẬT QUAY DEMO
 
-| Triệu chứng | Nguyên nhân hay gặp | Xử lý |
+| Triệu chứng | Nguyên nhân | Cách xử lý nhanh |
 |---|---|---|
-| Mất SSH/mất mạng lúc test | Tự block IP mình | `sudo iptables -L INPUT -n \| grep <myIP>` → `iptables -D INPUT -s <IP> -j DROP` |
-| nmap không sinh verdict | Nhắm sai interface (.140.x/ens37) | Nhắm `<MAY1_ENS33_IP>` qua ens33 |
-| AR chặn không nhả sau timeout | Wazuh restart giữa timer (bug đã biết) | Gỡ tay: `iptables -D INPUT -s <IP> -j DROP` |
-| XAI không sinh giải thích mới | Dedup 10 phút còn hiệu lực | `truncate -s 0 /var/log/ai-engine/xai_dedup.json` |
-| Qwen không trả lời | Ollama trên máy Thông chưa start | Bảo Thông mở Ollama + `ollama run qwen2.5:3b` |
-| Telegram nút không block | Wazuh API auth chưa thông | Dùng phương án B, hoặc fix `PUT /security/users/1` |
-| WAF không trả 403 với SQLi | Container dùng file cũ do `sed -i` đổi inode | `docker compose down && docker compose up -d` (KHÔNG reload) |
-| Sau failover web chết | notify.sh chưa bật đủ stack trên backup | `journalctl -u keepalived` xem notify chạy tới đâu; check `docker compose ps` trên backup |
-| AR rule chạy trên wazuhelk vô hiệu | rule `location=local` | Trỏ rule về `agent 001` (may1) |
+| Mã `000` khi curl `http://juice.gwsec.local:8080` | Máy chạy curl chưa phân giải tên miền `juice.gwsec.local` | Thêm vào `/etc/hosts` (§0.1) hoặc dùng `-H "Host: juice.gwsec.local:8080"` kèm IP `http://192.168.0.210:8080` |
+| Mất kết nối SSH tới `may1` | Tự block nhầm IP máy mình | Mở console trực tiếp gỡ: `sudo iptables -F INPUT` |
+| Browser mở `hospital.gwsec.local:8080` ra app `anhhung` | Trình duyệt gửi `Host: hospital.gwsec.local:8080` chứa `:8080` nên không khớp `server_name` cũ, bị nảy về `default_server` | Cập nhật `gwsec-vhosts.conf` (§0.3) thêm `domain:8080` vào `server_name` và restart WAF container |
+| Quét nmap không sinh AI verdict | Gửi gói qua nhầm IP ZeroTier | Gửi nmap tới IP LAN `192.168.0.141` |
+| XAI không sinh bản dịch mới | Đang bị chặn bởi window dedup 10 phút | `sudo truncate -s 0 /var/log/ai-engine/xai_dedup.json` |
+| Qwen2.5:3b không phản hồi | Ollama trên máy Thông chưa bật | Chạy `ollama run qwen2.5:3b` trên máy Thông |
+| WAF không trả 403 khi gửi SQLi | Container chưa nạp config mới | `cd /home/sang/waf && docker compose restart waf` |
+| Sau failover VIP không nảy | Network card mismatch | Kiểm tra interface `ens33` trên file `/etc/keepalived/keepalived.conf` |
